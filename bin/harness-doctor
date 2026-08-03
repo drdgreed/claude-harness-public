@@ -1,0 +1,295 @@
+#!/bin/bash
+# harness-doctor — deterministic health check for the curated Claude harness.
+#
+# WHY
+# ---
+# The harness enforces "evidence over assertion" on the model. This applies the
+# same bar to the harness ITSELF. Every check here exists because the equivalent
+# failure already happened silently:
+#
+#   * sync blocked by its own guard  — `harness-sync` refuses to publish when
+#     HEAD's subject doesn't match `init:*|sync *`. A legitimate local commit
+#     (`feat(hooks): ...`, 2026-08-03) tripped it, and nothing reported that the
+#     laptop had stopped receiving updates. A guard whose tripping is invisible
+#     is an outage with a good excuse.
+#   * MANIFEST blind spot — lesson L-034 promotes `~/tasks/bin/ask` from advice
+#     to an executable "because advice competes with convenience and loses."
+#     MANIFEST syncs `tasks` with glob `*.md`, so `tasks/bin/` never crossed to
+#     the laptop: the rule shipped, the tool did not.
+#   * L-035 — a skill's YAML description silently truncated at an unquoted `#`.
+#     The skill still LISTED, so presence was mistaken for correctness. Parsing
+#     is the check; listing is not.
+#   * hooks registered but not executable / not syntactically valid — a hook that
+#     fails to exec fails OPEN, which is indistinguishable from a clean session.
+#
+# CONTRACT
+#   PASS lines are silent-ish (shown, but never affect exit).
+#   WARN -> exit 0, reported. FAIL -> exit 1.
+# Prove it fails correctly before trusting a green: `harness-doctor --selftest`.
+#
+# Read-only by design. This script NEVER edits, moves, or deletes anything.
+
+set -uo pipefail
+
+REPO="${HARNESS_REPO:-$HOME/claude-harness}"
+CLAUDE_DIR="${HARNESS_CLAUDE_DIR:-$HOME/.claude}"   # overridable so the fail-correctly test can seed a fixture
+FAILS=0
+WARNS=0
+QUIET=0
+
+c_pass=$'\033[32m'; c_warn=$'\033[33m'; c_fail=$'\033[31m'; c_off=$'\033[0m'
+[ -t 1 ] || { c_pass=""; c_warn=""; c_fail=""; c_off=""; }
+
+pass() { [ "$QUIET" -eq 1 ] || printf '%sPASS%s %s\n' "$c_pass" "$c_off" "$*"; }
+warn() { printf '%sWARN%s %s\n' "$c_warn" "$c_off" "$*"; WARNS=$((WARNS+1)); }
+fail() { printf '%sFAIL%s %s\n' "$c_fail" "$c_off" "$*"; FAILS=$((FAILS+1)); }
+head_() { [ "$QUIET" -eq 1 ] || printf '\n== %s\n' "$*"; }
+
+case "${1:-}" in
+  --quiet) QUIET=1 ;;
+  --selftest) exec "$0" --run-selftest ;;
+esac
+
+# ─────────────────────────────────────────────────────────────────────────────
+head_ "1. Role + repo"
+
+ROLE_FILE="$CLAUDE_DIR/harness-role"
+ROLE=""
+# The multi-machine sync layer is OPTIONAL. Someone running this harness on a
+# single machine (or adopting it from the public export, which deliberately ships
+# no sync tooling) has no role file and no checkout — that is a configuration
+# choice, not a fault. Reporting it as FAIL would be a false alarm, and a checker
+# that cries wolf on a supported configuration teaches you to ignore it.
+SYNC=1
+if [ ! -f "$ROLE_FILE" ] && [ ! -d "$REPO/.git" ]; then
+  SYNC=0
+  pass "sync layer not configured (single-machine setup) — skipping sync + manifest checks"
+fi
+
+if [ "$SYNC" -eq 1 ] && [ -f "$ROLE_FILE" ]; then
+  ROLE="$(tr -d '[:space:]' < "$ROLE_FILE")"
+  case "$ROLE" in
+    publisher|consumer) pass "role = $ROLE" ;;
+    *) fail "invalid role '$ROLE' in $ROLE_FILE (expected publisher|consumer)" ;;
+  esac
+elif [ "$SYNC" -eq 1 ]; then
+  # Half-configured is the dangerous state: a checkout exists but no role, so the
+  # sync will refuse and the other machine silently stops receiving updates.
+  fail "checkout at $REPO but no role file — sync cannot run. Publisher: echo publisher > $ROLE_FILE  ·  Consumer: echo consumer > $ROLE_FILE"
+fi
+
+if [ "$SYNC" -eq 1 ]; then
+  if [ -d "$REPO/.git" ]; then
+    pass "repo present: $REPO"
+  else
+    fail "role is set but no harness checkout at $REPO — run harness-sync to clone it"
+  fi
+fi
+
+# ── The guard that silently blocked sync. Report its STATE, not its intent. ──
+if [ -d "$REPO/.git" ] && [ "$ROLE" = "publisher" ]; then
+  subj="$(git -C "$REPO" log -1 --format='%s' 2>/dev/null)"
+  sha="$(git -C "$REPO" rev-parse HEAD 2>/dev/null)"
+  accepted="$(cat "$CLAUDE_DIR/harness-last-published" 2>/dev/null || echo none)"
+  case "$subj" in
+    init:*|sync\ *) pass "publish guard: HEAD subject accepted ('${subj:0:48}')" ;;
+    *)
+      if [ "$sha" = "$accepted" ]; then
+        pass "publish guard: HEAD recorded as publisher-made ($(echo "$sha" | cut -c1-7))"
+      else
+        fail "publish guard WILL BLOCK sync: HEAD subject '${subj:0:48}' matches neither init:*/sync * nor the recorded published SHA.
+       Effect: every laptop sync stops here, silently. Fix: rerun with HARNESS_ACCEPT_HEAD=1 harness-sync (records this SHA as yours)."
+      fi
+      ;;
+  esac
+fi
+
+if [ -d "$REPO/.git" ] && [ "$ROLE" = "consumer" ]; then
+  if [ -n "$(git -C "$REPO" status --porcelain 2>/dev/null)" ]; then
+    fail "consumer checkout is DIRTY — apply will refuse. Reset: git -C $REPO reset --hard origin/main"
+  else
+    pass "consumer checkout clean"
+  fi
+fi
+
+# ─────────────────────────────────────────────────────────────────────────────
+head_ "2. MANIFEST coverage + live/repo drift"
+
+MANIFEST="$REPO/MANIFEST.txt"
+if [ "$SYNC" -eq 0 ]; then
+  pass "skipped (no sync layer configured)"
+elif [ ! -f "$MANIFEST" ]; then
+  fail "missing $MANIFEST — the sync has a checkout but nothing telling it what to mirror"
+else
+  while IFS=$'\t' read -r kind rp lp pat; do
+    case "$kind" in ''|\#*) continue ;; esac
+    lp="${lp/#\$HOME/$HOME}"
+    rabs="$REPO/$rp"
+    case "$kind" in
+      file)
+        if [ ! -f "$lp" ]; then fail "manifest '$rp': live file missing ($lp)"
+        elif [ ! -f "$rabs" ]; then warn "manifest '$rp': not yet in repo (first publish will add it)"
+        elif ! diff -q "$lp" "$rabs" >/dev/null 2>&1; then warn "DRIFT $rp — live differs from repo (publish to close)"
+        else pass "$rp in sync"; fi ;;
+      tree)
+        if [ ! -d "$lp" ]; then fail "manifest '$rp': live dir missing ($lp)"
+        elif [ ! -d "$rabs" ]; then warn "manifest '$rp': not yet in repo"
+        else
+          # Separate real drift from paths that CANNOT sync by construction.
+          # skills/graph-orchestration/fixtures/fail_unreadable_file.md is chmod 000
+          # on purpose ("the fixture IS the permission bits"); rsync cannot read it
+          # and git cannot store mode 000, so it is permanently machine-local.
+          # Counting it as drift would make this warning fire forever — and a
+          # warning that always fires is how you learn to ignore warnings. That is
+          # the same failure the trust ledger's four verdicts exist to prevent.
+          drift=0; local_only=0
+          while IFS= read -r dline; do
+            [ -n "$dline" ] || continue
+            if [[ "$dline" =~ ^Only\ in\ (.*):\ (.*)$ ]]; then
+              p="${BASH_REMATCH[1]}/${BASH_REMATCH[2]}"
+              if [ -e "$p" ] && [ ! -r "$p" ]; then local_only=$((local_only+1)); continue; fi
+            fi
+            drift=$((drift+1))
+          done <<< "$(diff -rq "$lp" "$rabs" 2>/dev/null)"
+          if [ "$drift" -gt 0 ]; then warn "DRIFT $rp — $drift path(s) differ between live and repo (publish to close)"
+          else pass "$rp in sync"; fi
+          [ "$local_only" -gt 0 ] && pass "$rp: $local_only path(s) machine-local by design (unreadable at source, cannot sync)"
+        fi ;;
+      glob)
+        if [ ! -d "$lp" ]; then fail "manifest '$rp': live dir missing ($lp)"; else
+          n=$(find "$lp" -maxdepth 1 -name "$pat" 2>/dev/null | wc -l | tr -d ' ')
+          pass "$rp glob '$pat' matches $n file(s)"
+          # The L-034 hole: an executable the lessons file MANDATES, not covered by a *.md glob.
+          if [ -d "$lp/bin" ] && ! grep -q "^tree[[:space:]]\+$rp/bin" "$MANIFEST" 2>/dev/null; then
+            warn "$lp/bin exists but no 'tree $rp/bin' manifest entry — its executables never reach the consumer"
+          fi
+        fi ;;
+      *) fail "unknown manifest kind: $kind" ;;
+    esac
+  done < "$MANIFEST"
+fi
+
+# ─────────────────────────────────────────────────────────────────────────────
+head_ "3. Hooks — registered, executable, parseable"
+
+SETTINGS="$CLAUDE_DIR/settings.json"
+if [ ! -f "$SETTINGS" ]; then
+  fail "no $SETTINGS"
+elif ! python3 -c 'import json,sys; json.load(open(sys.argv[1]))' "$SETTINGS" 2>/dev/null; then
+  fail "$SETTINGS is not valid JSON — the whole permission + hook layer is inert"
+else
+  pass "settings.json parses"
+
+  registered=$(python3 - "$SETTINGS" <<'PY' 2>/dev/null
+import json,sys,os
+d=json.load(open(sys.argv[1]))
+for ev,groups in (d.get("hooks") or {}).items():
+    for g in groups:
+        for h in g.get("hooks",[]):
+            c=h.get("command","")
+            print(f"{ev}\t{os.path.expanduser(c.split()[0]) if c else ''}")
+PY
+)
+  if [ -z "$registered" ]; then
+    warn "no hooks registered in settings.json — all enforcement is advisory prose"
+  else
+    while IFS=$'\t' read -r ev path; do
+      [ -n "$path" ] || continue
+      if [ ! -f "$path" ]; then fail "$ev hook registered but MISSING: $path"
+      elif [ ! -x "$path" ]; then fail "$ev hook not executable (fails open, silently): $path"
+      elif ! bash -n "$path" 2>/dev/null; then fail "$ev hook has a bash syntax error: $path"
+      else pass "$ev -> $(basename "$path") (exec + parses)"; fi
+    done <<< "$registered"
+  fi
+
+  # Secrets deny floor (user scope; deny-first across all scopes).
+  for p in 'Read(./.env)' 'Read(~/.ssh/**)' 'Read(~/.aws/**)'; do
+    grep -qF "$p" "$SETTINGS" || warn "settings.json deny floor missing: $p"
+  done
+fi
+
+# Orphan hooks: present on disk but wired to nothing.
+if [ -d "$CLAUDE_DIR/hooks" ]; then
+  for h in "$CLAUDE_DIR"/hooks/*.sh; do
+    [ -f "$h" ] || continue
+    grep -qF "$(basename "$h")" "$SETTINGS" 2>/dev/null || warn "orphan hook (on disk, not registered): $h"
+  done
+fi
+
+# ─────────────────────────────────────────────────────────────────────────────
+head_ "4. Skills — frontmatter PARSES (L-035), not merely present"
+
+# One pass: report findings to stdout, hand the failure COUNT back via exit code.
+# (Exit code, never grep — the standing-goals predicate discipline, applied here.)
+skill_out=$(python3 - "$CLAUDE_DIR/skills" <<'PY'
+import glob, os, sys
+d = sys.argv[1]
+try:
+    import yaml
+except ImportError:
+    print("WARN  PyYAML absent — skill frontmatter unparsed (this check IS the L-035 gate)")
+    raise SystemExit(0)
+bad = 0
+files = sorted(glob.glob(os.path.join(d, "*", "SKILL.md")))
+if not files:
+    print(f"WARN  no skills found under {d}")
+for f in files:
+    rel = os.path.relpath(f, d)
+    txt = open(f, encoding="utf-8", errors="replace").read()
+    if not txt.startswith("---"):
+        print(f"FAIL  {rel}: no YAML frontmatter"); bad += 1; continue
+    try:
+        fm = yaml.safe_load(txt.split("---", 2)[1]) or {}
+    except Exception as e:
+        print(f"FAIL  {rel}: frontmatter does not parse ({e})"); bad += 1; continue
+    desc = str(fm.get("description", "") or "")
+    if not fm.get("name"):
+        print(f"FAIL  {rel}: no name"); bad += 1
+    elif len(desc) < 60:
+        # L-035: an unquoted '#' starts a comment mid-scalar and truncates the
+        # value. The skill still LISTS, so only the parsed length exposes it.
+        print(f"FAIL  {rel}: description parsed to {len(desc)} chars — suspect YAML "
+              f"truncation (quote any value containing '#' or ':'). Got: {desc!r}")
+        bad += 1
+sys.exit(min(bad, 250))
+PY
+)
+sk=$?
+[ -n "$skill_out" ] && printf '%s\n' "$skill_out"
+if [ "$sk" -gt 0 ]; then
+  FAILS=$((FAILS + sk))
+else
+  pass "all skill frontmatter parses with a full description"
+fi
+
+# ─────────────────────────────────────────────────────────────────────────────
+head_ "5. Layer-0 budget + observability"
+
+if [ -f "$HOME/CLAUDE.md" ]; then
+  n=$(wc -l < "$HOME/CLAUDE.md" | tr -d ' ')
+  if [ "$n" -gt 200 ]; then
+    warn "~/CLAUDE.md is $n lines (>200). Layer 0 is paid every turn AND per subagent (CLAUDE_SETUP 1.2)"
+  else
+    pass "~/CLAUDE.md is $n lines (within the 200-line Layer-0 budget)"
+  fi
+else
+  fail "no ~/CLAUDE.md"
+fi
+
+LEDGER="$CLAUDE_DIR/harness-metrics.jsonl"
+if [ -n "${CLAUDE_CODE_ENABLE_TELEMETRY:-}" ]; then
+  pass "OTel telemetry enabled (CLAUDE_CODE_ENABLE_TELEMETRY=$CLAUDE_CODE_ENABLE_TELEMETRY)"
+elif [ -f "$LEDGER" ]; then
+  lines=$(wc -l < "$LEDGER" | tr -d ' ')
+  last=$(tail -1 "$LEDGER" 2>/dev/null | python3 -c 'import json,sys;print(json.load(sys.stdin).get("ended",""))' 2>/dev/null)
+  pass "local session ledger: $lines session(s), last $last"
+else
+  warn "no observability: OTel off AND $LEDGER absent — no per-session cost/tool record exists"
+fi
+
+# ─────────────────────────────────────────────────────────────────────────────
+head_ "Summary"
+printf 'FAIL=%d  WARN=%d\n' "$FAILS" "$WARNS"
+[ "$FAILS" -eq 0 ] || { echo "harness-doctor: FAILING — fix the FAIL lines above."; exit 1; }
+echo "harness-doctor: healthy (warnings are drift, not breakage)."
+exit 0

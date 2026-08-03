@@ -24,7 +24,7 @@ flowchart TB
     end
 
     subgraph L1["Layer 1 · Auto-triggered — paid only on trigger-phrase match"]
-        SK["skills/ — 11 purpose-built skills"]
+        SK["skills/ — purpose-built skills"]
     end
 
     subgraph L2["Layer 2 · On-demand — ~free until opened"]
@@ -52,20 +52,23 @@ The placement test for anything competing for Layer 0: *"Would removing this lin
 |---|---|---|
 | `CLAUDE.md` | 0 | The constitution: staff-engineer persona, **hard limits** for unattended work, KISS/YAGNI/DRY principles, verify-empirically doctrine, the **Evidence Ledger** every completion claim must satisfy. |
 | `settings.json` | 0 | Permission model — explicit `allow` / `deny` / `ask` lists, secret-path denials, `autoMode` trust boundaries, and the enabled plugin set. |
-| `hooks/session-preflight.sh` | — | The session-start gate. **Exception-based by design:** silent (zero tokens) when everything's clean; emits context only when a check trips. |
-| `skills/` | 1 | Eleven purpose-built skills (table below). |
-| `tasks/` | 2 | Operating reference, the cross-session lessons ledger, loop-engineering playbooks, and the Engineer's Handbook. |
-| `bin/` | — | The one-way sync tooling (`harness-sync` + a double-clickable `.command`). |
+| `hooks/` | — | Four deterministic gates covering the session lifecycle (table below). Every one exists because the equivalent prose rule had already failed at least once. |
+| `skills/` | 1 | Purpose-built skills — `ls skills/` for the current set. *(A count here would be a number that drifts; this harness's own rule is that counts are pointers.)* |
+| `tasks/` | 2 | Operating reference, loop-engineering playbooks, and the Engineer's Handbook. |
+| `bin/harness-doctor` | — | Deterministic self-check for the harness itself — sync state, manifest coverage, hook registration/executability, skill frontmatter parsing, Layer-0 line budget, observability presence. Exits nonzero on failure. |
 
-### The session-start preflight gate
+### The hooks — where "always do X" stops being a sentence
 
-A single hook enforces five best-practices checks so they're *deterministic* rather than left to the model remembering to do them — and it costs nothing when there's nothing to say:
+*"If Claude already does something correctly without the instruction, delete it or convert it to a hook — hooks are deterministic and guarantee the action happens."* These four are the rules that had to become code.
 
-1. **Memory anti-poisoning scan** — flags HIGH/MEDIUM-risk content in the memory store before it's ever treated as instructions.
-2. **Git pre-flight** — warns when local `main` is behind origin, or when the current branch is tracking a deleted remote (the classic "work on a frozen, already-merged branch" trap).
-3. **Project health smoke** — runs an opt-in, time-bounded health check per repo; silent when green.
-4. **Lessons digest** — injects the cross-session lessons index so the "read your lessons at session start" mandate is enforced by code, not hope.
-5. **Memory-store integrity** — notices when a project's memory store is missing its index.
+| Hook | Event | What it guarantees |
+|---|---|---|
+| `session-preflight.sh` | `SessionStart` | Five checks, **exception-based** — silent (≈zero tokens) when clean: memory anti-poisoning scan · git pre-flight (local `main` behind origin; branch tracking a deleted remote — the "work on a frozen, already-merged branch" trap) · opt-in per-repo health smoke · **always-on lessons digest** so "read your lessons at session start" is enforced by code, not hope · memory-store integrity. |
+| `pre-bash-guard.sh` | `PreToolUse:Bash` | **Denies** destructive git (`reset --hard`, `checkout -- <path>`, `clean -f`, `stash pop/drop`) when it would eat uncommitted work — normalizing `git -C <path>` first, because the substring form silently missed it. **Warns** when a backgrounded job is piped into a buffering filter, which destroys the only signal distinguishing "slow" from "stalled". |
+| `claim-auditor.sh` | `Stop` | Greps the final message for completion claims; if it finds one, a **fresh-context grader on a cheaper model** audits it against raw tool output — *artifacts, never the assistant's own narration* — and blocks unless each claim cites evidence. Absence of evidence is a finding, not a pass. Fires only when a claim exists, so it is free otherwise. |
+| `session-metrics.sh` | `SessionEnd` | Appends one JSON record per session (tokens by model, **cache hit rate**, tool calls, tool errors, refusals by category) to a local JSONL ledger. The zero-infrastructure floor under OpenTelemetry: it makes "verify your prompt cache actually hits" and "watch cost per outcome" checkable with `jq` and no collector. |
+
+All four **fail open** by design: a missing dependency, unparseable input, or timeout exits cleanly. A guard that wedges a session is worse than no guard.
 
 ### The skills
 
@@ -78,10 +81,15 @@ A single hook enforces five best-practices checks so they're *deterministic* rat
 | `clean-my-ai-harness` | Maps the setup the model can actually see and prepares a *safe*, review-gated cleanup plan after model or config drift. |
 | `memory-audit` | Periodically re-verifies and curates the file-based memory store against current reality. |
 | `merge-quiz` | Inverted code review for high-stakes merges — generates a report that ends in a quiz you must pass before the change lands. |
-| `morning-checks` | One-shot read of last night's loops, the overnight suite, PR status, and system health. |
+| `graph-orchestration` | Makes every spec declare **how the work decomposes** — pattern, node table, output contracts, effort tiering — plus a deterministic preflight script that gates unattended execution. Ships with a fixture matrix (see below). |
 | `qa-capture` | Logs QA signals each session and surfaces matured lessons as **proposed** rule edits — never self-applied. |
-| `role-targeted-resume` | Triages a job posting, researches the company, runs level-fit analysis, and produces a clean ATS-friendly résumé. |
 | `session-handoff` | Produces a structured end-of-session summary before context is cleared. |
+
+Two skills in the live harness are deliberately **not** exported here — `morning-checks` (hard-wired to private loop paths and job names) and `role-targeted-resume` (personal). Earlier revisions of this README listed them anyway; that was the exact "counts and lists drift out of sync with reality" failure this harness warns about, now corrected.
+
+### Proving a gate can actually fail
+
+`skills/graph-orchestration/fixtures/` is the pattern worth copying: a table of **case → expected verdict → expected exit code**, with cases designed to fail, not only to pass. A verifier that has never been shown failing is decoration. The same discipline is applied to `bin/harness-doctor`, which was validated against a seeded truncated-frontmatter file and a seeded non-executable hook — *and* against a healthy control, to prove it doesn't fire spuriously.
 
 ---
 
@@ -98,7 +106,7 @@ A few load-bearing rules from `CLAUDE.md`, because they're the reason this harne
 
 ## How it's kept in sync
 
-The live copy runs from a one-way **publisher → consumer** sync: one machine is the source of truth, and a small manifest-driven script mirrors a curated set of files — `CLAUDE.md`, `settings.json`, `hooks/`, `skills/`, `tasks/` — into `~/.claude` (and `~/`) on every machine. Each machine stays byte-identical without hand-copying, and the source-of-truth machine is the only writer. *(The machine-specific sync tooling and manifest are not included in this public copy.)*
+The live copy runs from a one-way **publisher → consumer** sync: one machine is the source of truth, and a small manifest-driven script mirrors a curated set of files — `CLAUDE.md`, `settings.json`, `hooks/`, `skills/`, `tasks/` — into `~/.claude` (and `~/`) on every machine. Each machine stays byte-identical without hand-copying, and the source-of-truth machine is the only writer. *(The machine-specific sync script and manifest are not included here — they encode private repo and host names. What **is** included is `bin/harness-doctor`, the check that runs after every sync: it verifies hooks are registered *and executable*, skill frontmatter actually **parses** (a YAML `#` once truncated a skill's entire trigger list while the skill still appeared in the listing), and the Layer-0 line budget is intact. It runs standalone — no sync layer required.)*
 
 ---
 
