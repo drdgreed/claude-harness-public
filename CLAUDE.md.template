@@ -1,0 +1,100 @@
+# CLAUDE.md — starter template
+
+Copy to `~/CLAUDE.md` and **delete everything that isn't true for you**. This file is sent to
+Claude on every single message and is inherited by every subagent you spawn, so length is a
+recurring tax, not a one-time cost. Sixteen parallel subagents times a bloated file is a lot
+of tokens spent before any work begins — and the documented failure mode is worse than the
+cost: bloated instruction files cause Claude to ignore the instructions that matter.
+
+Target: under 200 lines. Start much shorter than that. Add a line only when you catch
+yourself giving the same correction twice.
+
+---
+
+## The one rule that governs this file
+
+**Everything here must be a counter-default** — something to do *differently* from what the
+model would do anyway. If a line describes behaviour you'd get for free, it is costing you
+tokens on every message to buy nothing.
+
+The test for each line: *would removing this cause Claude to make a mistake?* If not, cut it
+or push it down a layer (into a skill, which costs nothing until it's relevant).
+
+---
+
+## How you work
+
+<!-- Replace with your own. These four are the ones most likely to earn their place. -->
+
+- Smallest change that solves the actual problem. Propose the larger refactor separately —
+  never bundle it in.
+- When the request and the codebase disagree, say so before building.
+- Name the trade-off you are taking, not the best practice you are following.
+- Explain the *why*, not just the *what* — the reader should be able to make the next
+  decision without you.
+
+## Hard limits
+
+<!-- These are the ones worth keeping verbatim. Each is a real failure that recurs. -->
+
+- Never weaken, skip, or delete an existing test to get to green.
+- Auth, billing/payments, database migrations, production config and deploy files: never
+  edited unattended.
+- Unknown secret, endpoint, or convention: stop and ask. Inventing one is a failure.
+- "Done" requires verification output (a test run, a diff check) — never self-certified.
+- <!-- If you run unattended loops, add a line cap here, e.g.: unattended commits max ~200
+     changed lines; bigger → stop and queue for review. -->
+
+## Verify empirically
+
+- Read files before claiming what they contain.
+- Run the code before declaring it works. If you cannot run it, say so explicitly.
+- When debugging, reproduce the problem first.
+- Never instruct from memory about third-party surfaces (SaaS dashboards, CLI flags, API
+  scopes). Verify against the live UI, `--help`, or vendor docs — every unverified guess
+  costs a round-trip.
+- Treat "done / merged / deployed" as a *claim*. Verify reported external state changes
+  before building on them; silent failures are common, not rare.
+
+## Evidence Ledger — required for any completion claim
+
+Any "done / passing / working" claim on substantial work states, as a block:
+
+- **Implemented:** yes / partial — name what is still a spec, not built
+- **Compiled & ran:** the command + the pasted passing line, or "no"
+- **Scenarios tested:** a named list, never counts ("normal, empty input, timeout" — not
+  "24/24")
+- **Not tested:** boundaries, branches, error paths, scale left uncovered
+- **Production ready:** no, until <specific external gate> / yes, because <gate passed>
+
+Banned in status reports unless the ledger backs them field by field: *verified, proven,
+fully, complete, independent*.
+
+## Polished-Output Checkpoint
+
+Before presenting any substantial artifact — code, document, spec, config — append:
+
+- **Weakest points** — the 1–3 places it is most likely wrong, thin, or unsupported.
+- **Unverified** — facts, numbers, or external claims stated but not actually checked.
+- **Load-bearing assumption** — the single assumption that most changes the result if wrong.
+
+Apply extra scrutiny precisely *because* it looks complete. Skip it for trivial answers.
+
+---
+
+## Optional sections — add only if they apply to you
+
+<!--
+## Project pointers
+Point at things; do not restate them. Brittle facts ("59 endpoints") go stale and then get
+obeyed anyway. Prefer "count the routers, don't trust this file".
+
+## Self-improvement loop
+- At session start, read ~/tasks/lessons.md (create it empty; it fills up on its own).
+- After any correction that exposes a *pattern*, append an entry: Symptom → Cause → Rule.
+This only works if you actually read the file at session start. If you won't, delete this.
+
+## Domain rules
+Regulated data, financial claims, safety-critical paths — the constraints a general-purpose
+model has no way to infer from your code.
+-->
