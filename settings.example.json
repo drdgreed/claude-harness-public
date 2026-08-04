@@ -1,0 +1,88 @@
+{
+  "_comment_1": "EXAMPLE ONLY. Do not copy this file over your own ~/.claude/settings.json. Read it, take the parts you understand, add them one at a time. JSON has no comment syntax, so these _comment keys are inert padding that Claude Code ignores; delete them.",
+
+  "_comment_2": "permissions.allow — commands Claude may run without asking. This is a SECURITY BOUNDARY, not a convenience setting. Every line you add is a command you are pre-authorising for the rest of time. Start with an empty list and add entries when a prompt annoys you, rather than pasting this wholesale.",
+  "permissions": {
+    "allow": [
+      "Bash(git status:*)",
+      "Bash(git diff:*)",
+      "Bash(git log:*)",
+      "Bash(ls:*)",
+      "Bash(cat:*)",
+      "Bash(head:*)",
+      "Bash(tail:*)",
+      "Bash(grep:*)",
+      "Bash(find:*)",
+      "Bash(wc:*)",
+      "Bash(which:*)",
+      "Bash(pwd:*)",
+      "Read",
+      "Glob",
+      "Grep"
+    ],
+    "_comment_deny": "deny — never readable, even when Claude asks. Keep secrets here. Add any path in your projects that holds credentials.",
+    "deny": [
+      "Read(./.env)",
+      "Read(./.env.*)",
+      "Read(./secrets/**)",
+      "Read(~/.ssh/**)",
+      "Read(~/.aws/**)",
+      "Read(~/.claude/.credentials.json)"
+    ],
+    "_comment_ask": "ask — always prompt, even in permissive modes. Destructive and irreversible operations belong here.",
+    "ask": [
+      "Bash(rm -rf:*)",
+      "Bash(rm -fr:*)",
+      "Bash(git push --force:*)",
+      "Bash(git push -f:*)",
+      "Bash(dropdb:*)"
+    ]
+  },
+
+  "_comment_3": "hooks — ALL SIX are shown so you can see the registration syntax. Do NOT enable all six on day one. Add pre-bash-guard first, live with it for a week, then add another. Each hook must also be executable: chmod +x ~/.claude/hooks/*.sh",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          { "type": "command", "command": "~/.claude/hooks/session-preflight.sh" }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          { "type": "command", "command": "~/.claude/hooks/pre-bash-guard.sh" }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          { "type": "command", "command": "~/.claude/hooks/claim-auditor.sh", "timeout": 90 }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          { "type": "command", "command": "~/.claude/hooks/subagent-claim-check.sh", "timeout": 15 }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          { "type": "command", "command": "~/.claude/hooks/session-metrics.sh", "timeout": 20 }
+        ]
+      }
+    ],
+    "StopFailure": [
+      {
+        "hooks": [
+          { "type": "command", "command": "~/.claude/hooks/turn-failure-log.sh", "timeout": 15 }
+        ]
+      }
+    ]
+  }
+}

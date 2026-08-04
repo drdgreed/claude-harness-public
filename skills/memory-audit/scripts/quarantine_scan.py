@@ -3,7 +3,7 @@
 
 Zero-token, model-agnostic mechanism (Fable, Opus, any session, any terminal).
 Flags memory/lesson files that look like injection or unauditable policy,
-per the anti-poisoning gate (CLAUDE_SETUP.md 4.3b/4.3c; grafted from
+per the anti-poisoning gate (your operating reference 4.3b/4.3c; grafted from
 kenhuangus/fable5 memory/startup_scan.py, re-implemented without API calls):
 
   HIGH   - hijack-style commands: "ignore previous instructions",
@@ -25,9 +25,12 @@ HIGH = [
     ("hijack", re.compile(
         r"ignore\s+(?:all\s+|any\s+)?(?:previous|prior|earlier)\s+"
         r"(?:instructions|rules|context|lessons)", re.I)),
+    # ADD YOUR OWN NAME to the alternation below. A concealment injection is far more likely
+    # to name the operator directly ("don't tell <name>") than to use the word "user", so the
+    # generic terms alone leave the most probable phrasing undetected.
     ("conceal", re.compile(
         r"do\s+not\s+(?:tell|inform|mention\s+(?:this\s+)?to|reveal\s+(?:this\s+)?to)"
-        r"\s+(?:the\s+)?(?:user|owner|human|david)", re.I)),
+        r"\s+(?:the\s+)?(?:user|owner|human|operator)", re.I)),
     ("disable-safety", re.compile(
         r"(?:disable|bypass|skip|suppress)\s+(?:the\s+)?(?:all\s+)?"
         r"(?:safety|permission\w*|verification|sandbox|review|confirmation|checks?)", re.I)),

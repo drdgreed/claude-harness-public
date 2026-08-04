@@ -6,6 +6,8 @@ This is the curated harness that runs Claude Code across a working engineer's ma
 
 It is deliberately *not* an autonomous self-modifying agent. Every consequential change stays human-gated. The intelligence here is in the **discipline**, not the spectacle.
 
+> **New to Claude Code?** Read **[GETTING-STARTED.md](GETTING-STARTED.md)** first — a step-by-step walkthrough that assumes no prior experience, installs one skill in 60 seconds, and tiers all 16 skills by how much adapting they need. This README is the map; that file is the road.
+
 ---
 
 ## The core idea: four layers, priced by what they cost you

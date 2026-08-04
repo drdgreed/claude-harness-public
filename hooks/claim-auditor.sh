@@ -40,6 +40,13 @@
 
 set -u
 
+# Harness-spawned sessions are not the audit target. HARNESS_AGENT_ROLE is set by
+# this hook's own grader (claim-auditor) and by the A/B runner (ab-eval). Without
+# this, two things go wrong: the auditor audits its own grader recursively, and an
+# eval sweep of 72 runs spawns 72 extra Haiku calls to grade prompts that were
+# never claims about real work. Interactive sessions leave the var unset.
+[ -n "${HARNESS_AGENT_ROLE:-}" ] && exit 0
+
 input=$(cat 2>/dev/null) || exit 0
 [ -n "$input" ] || exit 0
 command -v jq >/dev/null 2>&1 || exit 0
@@ -61,6 +68,17 @@ if ! grep -qiE '\b(all (tests|checks) (pass|green)|tests? pass(ed|ing)?|suite (i
   exit 0
 fi
 
+# ── Skip retrospective summaries ──────────────────────────────────────────────
+# A handoff or session summary legitimately describes work done across the WHOLE
+# session, while the evidence window below only reaches the last ~40 tool
+# results. Auditing one is guaranteed to flag correct claims as unsupported --
+# it did exactly that twice on 2026-08-03, producing 7 and then 8 false
+# positives against 1 real error. A guard with that precision teaches you to
+# override it, which is worse than not having it.
+if grep -qiE '^#+ *(session )?handoff|^# Session Handoff|## (Where it started|Pick up here|Running state)' <<<"$msg"; then
+  exit 0
+fi
+
 # ── Gather ARTIFACTS (tool output), never the assistant's prose ───────────────
 evidence=$(python3 - "$transcript" <<'PY' 2>/dev/null
 import json, sys
@@ -78,7 +96,7 @@ except Exception:
     sys.exit(0)
 
 out = []
-for r in rows[-160:]:
+for r in rows[-400:]:
     if r.get("type") != "user":
         continue
     content = r.get("message", {}).get("content")
@@ -94,7 +112,7 @@ for r in rows[-160:]:
             continue
         out.append(txt.strip()[:1200])
 
-print("\n---\n".join(out[-25:])[:14000])
+print("\n---\n".join(out[-40:])[:22000])
 PY
 ) || exit 0
 
