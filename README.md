@@ -93,6 +93,10 @@ Two skills in the live harness are deliberately **not** exported here — `morni
 
 `skills/graph-orchestration/fixtures/` is the pattern worth copying: a table of **case → expected verdict → expected exit code**, with cases designed to fail, not only to pass. A verifier that has never been shown failing is decoration. The same discipline is applied to `bin/harness-doctor`, which was validated against a seeded truncated-frontmatter file and a seeded non-executable hook — *and* against a healthy control, to prove it doesn't fire spuriously.
 
+### Graded by three vendors' models
+
+[`evaluations/`](evaluations/) holds the **Harness Scorecard**, an evidence-anchored rubric with eight dimensions. It also holds four evaluations of the live harness this repository is curated from, by Claude, ChatGPT and Kimi, and the adjudications of where they disagreed. One evaluator invented its own rubric text and scored against it. That failure became the scorecard's v1.1 integrity rule.
+
 ---
 
 ## The operating philosophy
